@@ -1,0 +1,56 @@
+# Employee Database Manager - local infrastructure
+#
+#   docker compose up -d                              -> PostgreSQL only (run the Java app from IntelliJ / Maven)
+#   docker compose --profile app run --rm app         -> PostgreSQL + the Java app inside Docker (interactive)
+#
+# All values come from the ".env" file next to this file (copy .env.example to .env first).
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: employee-postgres
+    restart: unless-stopped
+    environment:
+      # Superuser of the container (administration only)
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in .env (copy .env.example to .env)}
+      POSTGRES_DB: postgres
+      # Consumed by docker/postgres/init/01-create-app-user.sh to create the dedicated application user
+      APP_DB_USER: ${DB_USER:-emp_app}
+      APP_DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env (copy .env.example to .env)}
+      APP_DB_NAME: ${DB_NAME:-employee_db}
+      APP_TEST_DB_NAME: ${TEST_DB_NAME:-employee_db_test}
+    ports:
+      # host:container. Change the host side (DB_PORT) if 5432 is already used on your machine.
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - employee_pgdata:/var/lib/postgresql/data          # persistent data volume
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  # The Java application as a container. Not started by a plain "docker compose up -d" (profile "app").
+  app:
+    profiles: ["app"]
+    build: .
+    image: employee-database-manager:1.0.0
+    depends_on:
+      postgres:
+        condition: service_healthy        # wait until PostgreSQL accepts connections
+    environment:
+      # Inside the Compose network the database is reachable by its service name and its INTERNAL port.
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${DB_NAME:-employee_db}
+      DB_USER: ${DB_USER:-emp_app}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      BATCH_SIZE: ${BATCH_SIZE:-500}
+    stdin_open: true      # the application is an interactive console program
+    tty: true
+
+volumes:
+  employee_pgdata:
